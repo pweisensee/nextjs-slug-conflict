@@ -1,36 +1,56 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Reproduction: `next build` misses dynamic slug conflicts when sibling routes have different leaf segments
 
-## Getting Started
+## Bug
 
-First, run the development server:
+`next build` exits 0 when sibling App Router routes at the same path level use **different dynamic segment names**, as long as they have different leaf segments. The server then crashes on every startup.
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+## Route structure
+
+```
+app/api/items/[item_id]/details/route.ts       ← slug: item_id
+app/api/items/[parent_item_id]/purge/route.ts  ← slug: parent_item_id (conflict!)
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+## Steps to reproduce
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+```bash
+npm install
+npm run build   # exits 0 — no error reported
+npm start       # crashes immediately
+```
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+## Expected build output (current — wrong)
 
-## Learn More
+```
+✓ Compiled successfully
+├ ƒ /api/items/[item_id]/details
+├ ƒ /api/items/[parent_item_id]/purge   ← printed without error
+```
 
-To learn more about Next.js, take a look at the following resources:
+## Crash on `next start`
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+```
+Error: You cannot use different slug names for the same dynamic path
+  ('item_id' !== 'parent_item_id').
+```
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+## Why it happens
 
-## Deploy on Vercel
+`validateAppPaths` (build-time) normalizes routes by replacing slug names with a wildcard and only checks for duplicate full paths. Because `details` and `purge` are different leaf segments, the routes normalize to different strings — no conflict detected.
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+At runtime, `getSortedRoutes` builds a trie and enforces that all dynamic segments at the same tree depth share the same name, regardless of leaf. It catches the mismatch immediately.
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+You can verify the gap:
+
+```js
+const { validateAppPaths } = require('next/dist/build/validate-app-paths');
+const { getSortedRoutes } = require('next/dist/shared/lib/router/utils/sorted-routes');
+
+const routes = [
+  '/api/items/[item_id]/details',
+  '/api/items/[parent_item_id]/purge',
+];
+
+validateAppPaths(routes);  // no error — build passes
+getSortedRoutes(routes);   // throws — runtime crashes
+```
